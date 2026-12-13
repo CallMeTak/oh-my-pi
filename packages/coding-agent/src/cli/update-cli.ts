@@ -2316,6 +2316,102 @@ async function runManagedUpdate(
  * Progress and results print to stdout. Throws when the check or the install
  * fails, or when another update holds the install lock.
  */
+function findSourceCheckoutRoot(): string | undefined {
+	if (isCompiledBinary()) return undefined;
+	const realDir = tryRealpath(import.meta.dir) ?? import.meta.dir;
+	if (realDir.split(path.sep).includes("node_modules")) return undefined;
+	let current = realDir;
+	for (;;) {
+		if (fs.existsSync(path.join(current, ".git"))) return current;
+		const parent = path.dirname(current);
+		if (parent === current) return undefined;
+		current = parent;
+	}
+}
+
+async function runSourceCheckoutUpdate(repoRoot: string, opts: UpdateOptions): Promise<UpdateOutcome> {
+	const branchRes = await $`git -C ${repoRoot} rev-parse --abbrev-ref HEAD`.quiet().nothrow();
+	if (branchRes.exitCode !== 0) {
+		throw new Error(`Failed to detect git branch in ${repoRoot}: ${branchRes.stderr.toString().trim()}`);
+	}
+	const branch = branchRes.text().trim();
+	if (!branch || branch === "HEAD") {
+		throw new Error(`Source checkout at ${repoRoot} is in detached HEAD state. Check out a branch before updating.`);
+	}
+
+	const upstreamRes = await $`git -C ${repoRoot} rev-parse --abbrev-ref --symbolic-full-name @{u}`.quiet().nothrow();
+	const trackingRef = upstreamRes.exitCode === 0 ? upstreamRes.text().trim() : `origin/${branch}`;
+	const slashIndex = trackingRef.indexOf("/");
+	const remote = slashIndex > 0 ? trackingRef.slice(0, slashIndex) : "origin";
+	const remoteBranch = slashIndex > 0 ? trackingRef.slice(slashIndex + 1) : branch;
+
+	console.log(chalk.dim(`Source checkout: ${repoRoot} (${branch} -> ${trackingRef})`));
+	const fetchRes = await $`git -C ${repoRoot} fetch ${remote} ${remoteBranch}`.quiet().nothrow();
+	if (fetchRes.exitCode !== 0) {
+		throw new Error(`git fetch ${remote} ${remoteBranch} failed: ${fetchRes.stderr.toString().trim()}`);
+	}
+
+	const behindRes = await $`git -C ${repoRoot} rev-list --count HEAD..${trackingRef}`.quiet().nothrow();
+	const behind = behindRes.exitCode === 0 ? Number.parseInt(behindRes.text().trim(), 10) || 0 : 0;
+
+	let remoteVersion = VERSION;
+	const pkgRes = await $`git -C ${repoRoot} show ${trackingRef}:packages/coding-agent/package.json`.quiet().nothrow();
+	if (pkgRes.exitCode === 0) {
+		try {
+			const parsed = JSON.parse(pkgRes.text()) as { version?: unknown };
+			if (typeof parsed.version === "string" && parsed.version.length > 0) remoteVersion = parsed.version;
+		} catch {}
+	}
+
+	if (behind === 0 && !opts.force) {
+		console.log(chalk.green(`${theme.status.success} Already up to date (${VERSION} on ${branch}).`));
+		return { kind: "current" };
+	}
+
+	if (opts.check) {
+		console.log(
+			chalk.yellow(
+				`Update available on ${trackingRef}: ${VERSION} -> ${remoteVersion} (${behind} commit${behind === 1 ? "" : "s"} behind). Run \`${APP_NAME} update\` to pull.`,
+			),
+		);
+		return { kind: "available", version: remoteVersion };
+	}
+
+	const dirtyRes = await $`git -C ${repoRoot} status --porcelain`.quiet().nothrow();
+	if (dirtyRes.exitCode === 0 && dirtyRes.text().trim().length > 0) {
+		throw new Error(`Source checkout at ${repoRoot} has uncommitted changes. Commit or stash them before running \`${APP_NAME} update\`.`);
+	}
+
+	const oldHeadRes = await $`git -C ${repoRoot} rev-parse HEAD`.quiet().nothrow();
+	const oldHead = oldHeadRes.exitCode === 0 ? oldHeadRes.text().trim() : "";
+
+	console.log(chalk.dim(`Pulling ${trackingRef}...`));
+	const pullRes = await $`git -C ${repoRoot} pull --ff-only ${remote} ${remoteBranch}`.quiet().nothrow();
+	if (pullRes.exitCode !== 0) {
+		throw new Error(`git pull --ff-only ${remote} ${remoteBranch} failed: ${pullRes.stderr.toString().trim()}`);
+	}
+
+	console.log(chalk.dim("Installing workspace dependencies..."));
+	const installRes = await $`bun install`.cwd(repoRoot).quiet().nothrow();
+	if (installRes.exitCode !== 0) {
+		throw new Error(`bun install failed: ${installRes.stderr.toString().trim()}`);
+	}
+
+	if (oldHead) {
+		const nativeDiffRes = await $`git -C ${repoRoot} diff --name-only ${oldHead}..HEAD -- packages/natives`.quiet().nothrow();
+		if (nativeDiffRes.exitCode === 0 && nativeDiffRes.text().trim().length > 0) {
+			console.log(chalk.dim("Rebuilding native addon (packages/natives changed)..."));
+			const nativeBuildRes = await $`bun run build:native`.cwd(repoRoot).quiet().nothrow();
+			if (nativeBuildRes.exitCode !== 0) {
+				throw new Error(`bun run build:native failed: ${nativeBuildRes.stderr.toString().trim()}`);
+			}
+		}
+	}
+
+	console.log(chalk.green(`${theme.status.success} Updated source checkout to ${remoteVersion} (${branch}).`));
+	return { kind: "installed", version: remoteVersion };
+}
+
 export async function runUpdateCommand(opts: UpdateOptions): Promise<UpdateOutcome> {
 	const ompPath = resolveOmpPath();
 	const manager = ompPath ? await managedInstallName(ompPath) : undefined;
@@ -2327,6 +2423,10 @@ export async function runUpdateCommand(opts: UpdateOptions): Promise<UpdateOutco
 	// `update.channel` picks the channel; --canary/--stable switch and persist it.
 	await Settings.init({ cwd: getProjectDir() });
 	console.log(chalk.dim(`Current version: ${VERSION}`));
+	const sourceCheckoutRoot = findSourceCheckoutRoot();
+	if (sourceCheckoutRoot) {
+		return await runSourceCheckoutUpdate(sourceCheckoutRoot, opts);
+	}
 	const persistedChannel = readPersistedChannel() ?? "stable";
 	const channel = opts.channel ?? persistedChannel;
 	if (channel === "canary") console.log(chalk.dim("Current channel: canary"));
