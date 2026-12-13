@@ -1,0 +1,86 @@
+name: Sync Upstream OMP
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - name: Checkout wsl-sandbox
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: wsl-sandbox
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Fetch and merge upstream
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/can1357/oh-my-pi.git
+          git fetch upstream main --tags
+
+          # Keep fork main aligned with upstream/main
+          git push origin upstream/main:refs/heads/main || true
+
+          NEW_COMMITS="$(git rev-list --count HEAD..upstream/main)"
+          echo "Upstream commits ahead of wsl-sandbox: $NEW_COMMITS"
+          if [ "$NEW_COMMITS" -eq 0 ]; then
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          UPSTREAM_SHA="$(git rev-parse --short upstream/main)"
+          if ! git merge --no-edit upstream/main; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            git merge --abort || true
+            BODY="$(printf 'Automatic merge of `can1357/oh-my-pi@%s` into `wsl-sandbox` failed due to merge conflicts.\n\nConflicted files:\n```\n%s\n```\n\nResolve locally with:\n```powershell\ngit fetch upstream\ngit merge upstream/main\n```' "$UPSTREAM_SHA" "$CONFLICTS")"
+            gh issue create \
+              --title "Upstream sync conflict ($UPSTREAM_SHA)" \
+              --body "$BODY" || true
+            exit 1
+          fi
+
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Run sandbox tests
+        if: steps.merge.outputs.merged == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          if ! bun test packages/coding-agent/test/sandbox; then
+            gh issue create \
+              --title "Upstream sync test failure ($UPSTREAM_SHA)" \
+              --body "Automatic merge of \`can1357/oh-my-pi@$UPSTREAM_SHA\` into \`wsl-sandbox\` succeeded cleanly, but \`bun test packages/coding-agent/test/sandbox\` failed. The branch was not pushed." || true
+            exit 1
+          fi
+
+      - name: Push merged wsl-sandbox branch
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          set -euo pipefail
+          git push origin wsl-sandbox
