@@ -15,6 +15,7 @@ import { setInternalUrlCompletionHost } from "@oh-my-pi/pi-tui/prompt/internal-u
 import { splitInternalUrlSel } from "@oh-my-pi/pi-tui/tools/read";
 import { setInternalUrlSchemeHost, splitUrlScheme } from "@oh-my-pi/pi-tui/tools/url-scheme-host";
 import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
+import { SandboxRuntime } from "../sandbox/runtime";
 import type { ToolSession } from "../tools";
 import { TIER_RANK } from "../tools/approval";
 import { AgentProtocolHandler } from "./agent-protocol";
@@ -50,6 +51,21 @@ import type {
 } from "./types";
 import { VaultProtocolHandler } from "./vault-protocol";
 import { XdProtocolHandler } from "./xd-protocol";
+
+/**
+ * Internal URL schemes that read host configuration, user `~/.omp` state, secret vaults,
+ * host processes, or remote SSH machines — blocked for reads when SandboxRuntime is active.
+ */
+const SANDBOX_BLOCKED_READ_SCHEMES = new Set(["cfg", "omp", "ssh", "vault", "proc"]);
+
+/**
+ * Internal URL schemes permitted for writes when SandboxRuntime is active:
+ * session-local scratch (`local://`), artifacts (`artifact://`), conflict resolution (`conflict://`),
+ * and allowed xdev devices (`xd://`). All host/user/remote state-mutating schemes
+ * (`cfg://`, `omp://`, `ssh://`, `skill://`, `memory://`, `vault://`, `rule://`, `issue://`, `mr://`)
+ * are blocked.
+ */
+const SANDBOX_ALLOWED_WRITE_SCHEMES = new Set(["local", "artifact", "conflict", "xd"]);
 
 setInternalUrlCompletionHost({
 	completionSchemes: () => InternalUrlRouter.instance().completionSchemes(),
@@ -294,6 +310,9 @@ export class InternalUrlRouter {
 		const { path: bare, sel } = this.split(input);
 		const scheme = extractUriScheme(bare);
 		if (!scheme) return null;
+		if (SandboxRuntime.current() && SANDBOX_BLOCKED_READ_SCHEMES.has(scheme.toLowerCase())) {
+			throw new ToolError(`Sandbox violation: ${scheme}:// URLs are blocked in sandbox mode.`);
+		}
 		// Registered handlers only accept the hierarchical `scheme://` form.
 		const registered = this.#handlers.get(scheme);
 		const handler = registered
@@ -314,6 +333,13 @@ export class InternalUrlRouter {
 	/** handler.locate on the URL with its read selector peeled; null when the scheme has no locate or the URL has no local backing. */
 	async locate(input: string, context?: ResolveContext, options?: LocateOptions): Promise<string | null> {
 		const registered = this.#registered(input);
+		if (
+			registered &&
+			SandboxRuntime.current() &&
+			SANDBOX_BLOCKED_READ_SCHEMES.has(registered.scheme.toLowerCase())
+		) {
+			throw new ToolError(`Sandbox violation: ${registered.scheme}:// URLs are blocked in sandbox mode.`);
+		}
 		if (!registered?.handler.locate) return null;
 		return registered.handler.locate(parseInternalUrl(this.split(registered.url).path), context, options);
 	}
@@ -397,6 +423,13 @@ export class InternalUrlRouter {
 	/** Parsed URL and scheme spec of a registered `input`, for the `write` tool's routing and gates; undefined for non-URLs. */
 	writeTarget(input: string): { url: InternalUrl; spec: SchemeSpec } | undefined {
 		const registered = this.#registered(input);
+		if (
+			registered &&
+			SandboxRuntime.current() &&
+			!SANDBOX_ALLOWED_WRITE_SCHEMES.has(registered.scheme.toLowerCase())
+		) {
+			throw new ToolError(`Sandbox violation: writing to ${registered.scheme}:// URLs is blocked in sandbox mode.`);
+		}
 		return registered && { url: parseInternalUrl(registered.url), spec: registered.handler.spec };
 	}
 
@@ -405,7 +438,15 @@ export class InternalUrlRouter {
 	 * scheme is mutable and tools own its writes (`spec.write.via === "file"`).
 	 */
 	fileWritable(input: string): boolean {
-		const spec = this.#registered(input)?.handler.spec;
+		const registered = this.#registered(input);
+		if (
+			registered &&
+			SandboxRuntime.current() &&
+			!SANDBOX_ALLOWED_WRITE_SCHEMES.has(registered.scheme.toLowerCase())
+		) {
+			return false;
+		}
+		const spec = registered?.handler.spec;
 		return spec?.write?.via === "file" && !spec.immutable;
 	}
 
@@ -416,6 +457,13 @@ export class InternalUrlRouter {
 	writeTier(input: string, content: string | undefined, session: ToolSession | undefined): ToolApprovalDecision {
 		const registered = this.#registered(input);
 		if (!registered) return "write";
+		if (SandboxRuntime.current() && !SANDBOX_ALLOWED_WRITE_SCHEMES.has(registered.scheme.toLowerCase())) {
+			return {
+				tier: "write",
+				policy: "deny",
+				reason: `Sandbox violation: writing to ${registered.scheme}:// URLs is blocked in sandbox mode`,
+			};
+		}
 		const policy = registered.handler.spec.write;
 		if (!policy) return { tier: "write", policy: "deny", reason: `${registered.scheme}:// URLs are read-only` };
 		return policy.tier(parseInternalUrl(registered.url), content, session);

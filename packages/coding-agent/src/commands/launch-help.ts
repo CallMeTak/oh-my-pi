@@ -150,6 +150,23 @@ export const launchHelp = {
 			aliases: ["yolo"],
 			description: "Auto-approve all tool calls (skip approval prompts)",
 		}),
+		sandbox: Flags.boolean({
+			description: "Run tool execution inside an isolated workspace sandbox (WSL2 + bubblewrap on Windows, bubblewrap on Linux)",
+		}),
+		"no-sandbox": Flags.boolean({
+			description: "Disable workspace sandboxing even if sandbox.enabled is set in config",
+		}),
+		"sandbox-backend": Flags.string({
+			description: "Sandbox execution backend ('auto', 'wsl-bwrap', 'linux-bwrap', or custom backend id)",
+		}),
+		"sandbox-network": Flags.string({
+			description: "Sandbox network access policy: allow (default) or none",
+			options: ["allow", "none"],
+		}),
+		"sandbox-mode": Flags.string({
+			description: "Sandbox workspace mount mode: direct (default), worktree, or ro",
+			options: ["direct", "worktree", "ro"],
+		}),
 		"approval-mode": Flags.string({
 			options: ["always-ask", "always-ask-cached", "write", "yolo"],
 			description: "Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)",

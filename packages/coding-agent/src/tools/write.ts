@@ -33,6 +33,7 @@ import {
 	writeArchive,
 } from "@oh-my-pi/pi-utils/ar";
 import { detectLineEnding, normalizeToLF, restoreLineEndings } from "../edit/normalize";
+import { SandboxRuntime } from "../sandbox/runtime";
 
 import {
 	extractUriScheme,
@@ -968,6 +969,16 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			policy?.scope === "coordination" ||
 			policy?.scope === "reply" ||
 			(target !== undefined && policy?.cancels?.(target.url) === true);
+		const activeSandbox = SandboxRuntime.current();
+		if (
+			activeSandbox?.config.workspaceMode === "ro" &&
+			policy?.scope !== "device" &&
+			policy?.scope !== "sandbox" &&
+			!touchesNoFiles &&
+			!(await targetsLocalSandbox(this.session, path, signal))
+		) {
+			throw new ToolError("Sandbox violation: workspace is mounted read-only (sandbox.workspaceMode = 'ro').");
+		}
 		// A device-only session grants `write` purely as the device transport (see
 		// createTools): device dispatches, file-free writes, and the session's
 		// local:// sandbox proceed; every other target is rejected before any

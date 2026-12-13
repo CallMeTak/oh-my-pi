@@ -317,3 +317,108 @@ export const cfgBashAutoBackgroundThresholdMs = register({
 	type: "number",
 	default: 60_000,
 });
+
+// =============================================================================
+// Sandbox Settings (`sandbox.*`)
+// =============================================================================
+
+export const cfgSandboxEnabled = register({
+	id: "sandbox.enabled",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Enable Workspace Sandbox",
+		description:
+			"Isolate shell commands and file operations inside an OS/namespace sandbox (WSL2 + bubblewrap on Windows, bubblewrap on Linux) confined to the workspace directory",
+	},
+});
+
+export const cfgSandboxBackend = register({
+	id: "sandbox.backend",
+	type: "string",
+	default: "auto",
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Sandbox Backend",
+		description: "Sandbox execution backend ('auto', 'wsl-bwrap', 'linux-bwrap', 'docker', or a custom registered backend id)",
+	},
+});
+
+export const cfgSandboxNetwork = register({
+	id: "sandbox.network",
+	type: "enum",
+	values: ["allow", "none"] as const,
+	default: "allow",
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Sandbox Network Access",
+		description: "Allow network access inside the sandbox ('allow' = --share-net) or airgap it ('none' = --unshare-net)",
+	},
+});
+
+export const cfgSandboxWorkspaceMode = register({
+	id: "sandbox.workspaceMode",
+	type: "enum",
+	values: ["direct", "worktree", "ro"] as const,
+	default: "direct",
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Sandbox Workspace Mount Mode",
+		description:
+			"Mount mode for the workspace ('direct' = read-write bind, 'worktree' = isolated git worktree, 'ro' = read-only bind)",
+	},
+});
+
+export const cfgSandboxWslDistro = register({
+	id: "sandbox.wslDistro",
+	type: "string",
+	default: "Ubuntu",
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Sandbox WSL Distribution",
+		description: "WSL2 distribution name used by the wsl-bwrap backend on Windows",
+	},
+});
+
+export const cfgSandboxDockerImage = register({
+	id: "sandbox.dockerImage",
+	type: "string",
+	default: "ubuntu:24.04",
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Sandbox Docker Image",
+		description: "Docker image used by the 'docker' sandbox backend (e.g. 'ubuntu:24.04', 'kalilinux/kali-rolling')",
+	},
+});
+
+export const cfgSandboxAutoApprove = register({
+	id: "sandbox.autoApprove",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "shell",
+		group: "Sandbox",
+		label: "Auto-Approve Inside Sandbox",
+		description: "Automatically approve jailed bash commands and confined workspace writes when sandbox mode is active",
+	},
+});
+
+export const cfgSandbox = combine({
+	enabled: cfgSandboxEnabled,
+	backend: cfgSandboxBackend,
+	network: cfgSandboxNetwork,
+	workspaceMode: cfgSandboxWorkspaceMode,
+	wslDistro: cfgSandboxWslDistro,
+	dockerImage: cfgSandboxDockerImage,
+	autoApprove: cfgSandboxAutoApprove,
+});
+
+export type SandboxSettings = SettingValueOf<typeof cfgSandbox>;
+

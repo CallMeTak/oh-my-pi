@@ -19,6 +19,7 @@ import {
 } from "@oh-my-pi/pi-utils";
 import { InternalUrlRouter } from "../internal-urls";
 import { type InternalUrlFilesystem, joinUrlPath, UrlFsError } from "../internal-urls/url-filesystem";
+import { SandboxRuntime } from "../sandbox/runtime";
 import { ToolAbortError } from "./tool-errors";
 import { ToolError } from "@oh-my-pi/pi-tui/tools/tool-errors";
 
@@ -335,11 +336,76 @@ export function resolveShellDirectory(filePath: string, cwd: string): string {
 }
 
 function resolveDirectory(filePath: string, cwd: string, aliasWorkspaceRoot: boolean): string {
-	const expanded = normalizeWindowsDriveAliasPath(expandPath(filePath));
+	const activeSandbox = SandboxRuntime.current();
+	const inputPath = activeSandbox ? activeSandbox.translateInputPath(filePath) : filePath;
+	const expanded = normalizeWindowsDriveAliasPath(expandPath(inputPath));
 	assertNotInternalUrl(expanded, filePath);
-	if (aliasWorkspaceRoot && /^\/+$/.test(expanded)) return cwd;
-	if (path.isAbsolute(expanded)) return expanded;
-	return path.resolve(cwd, expanded);
+	let resolved: string;
+	if (aliasWorkspaceRoot && /^\/+$/.test(expanded)) {
+		resolved = path.resolve(cwd);
+	} else if (path.isAbsolute(expanded)) {
+		resolved = path.resolve(expanded);
+	} else {
+		resolved = path.resolve(cwd, expanded);
+	}
+
+	if (activeSandbox) {
+		const allowedRoots = [path.resolve(cwd), ...activeSandbox.allowedRoots()];
+		if (!isConfinedToAllowedRoots(resolved, allowedRoots)) {
+			throw new ToolError(`Sandbox violation: path "${filePath}" resolves outside the allowed workspace roots.`);
+		}
+	}
+	return resolved;
+}
+
+/**
+ * Verify that `resolvedPath` (an absolute host path) and its realpath/deepest existing
+ * ancestor stay within at least one root in `allowedRoots` (either equal to the root
+ * itself or a descendant of it), preventing `..` escapes, absolute host paths, and
+ * workspace symlinks that point outside the sandbox roots.
+ */
+export function isConfinedToAllowedRoots(resolvedPath: string, allowedRoots: readonly string[]): boolean {
+	const target = path.resolve(resolvedPath);
+	const uniqueRoots = [...new Set(allowedRoots.map(r => path.resolve(r)))];
+	for (const root of uniqueRoots) {
+		if (isWithinOrEqualRootWithSymlinkCheck(target, root)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isWithinOrEqualLexical(target: string, root: string): boolean {
+	const relative = path.relative(root, target);
+	if (relative === "") return true;
+	return !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+function isWithinOrEqualRootWithSymlinkCheck(resolved: string, root: string): boolean {
+	if (!isWithinOrEqualLexical(resolved, root)) return false;
+
+	const realRoot = tryRealpath(root);
+	if (!realRoot) return false;
+
+	const realTarget = tryRealpath(resolved);
+	if (realTarget) {
+		return isWithinOrEqualLexical(realTarget, realRoot);
+	}
+
+	if (isSymlink(resolved)) return false;
+
+	let ancestor = path.dirname(resolved);
+	const tail: string[] = [path.basename(resolved)];
+	for (;;) {
+		const real = tryRealpath(ancestor);
+		if (real) {
+			return isWithinOrEqualLexical(path.join(real, ...tail.reverse()), realRoot);
+		}
+		const parent = path.dirname(ancestor);
+		if (parent === ancestor || !isWithinOrEqualLexical(ancestor, root)) return false;
+		tail.push(path.basename(ancestor));
+		ancestor = parent;
+	}
 }
 
 /**

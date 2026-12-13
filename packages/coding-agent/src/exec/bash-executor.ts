@@ -32,6 +32,7 @@ import { getOrCreateSnapshot } from "../utils/shell-snapshot";
 import { TerminalGraphicsDecoder } from "../utils/terminal-graphics";
 import { loadDirenvEnv } from "./direnv";
 import { buildNonInteractiveEnv } from "./non-interactive-env";
+import { SandboxRuntime } from "../sandbox/runtime";
 
 import {
 	cfgBashDirenv,
@@ -738,6 +739,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 
 	const commandCwd = resolveShellCwd(options?.cwd);
 	const virtualCwd = commandCwd !== undefined && URL_CWD_RE.test(commandCwd);
+	const activeSandbox = !virtualCwd ? SandboxRuntime.current() : undefined;
 	if (virtualCwd && (usePty || !options?.filesystem)) {
 		throw new Error(`Working directory ${commandCwd} needs the embedded shell with an injected filesystem`);
 	}
@@ -747,16 +749,17 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 	// `.envrc` load before the abort listener is installed. The helper applies
 	// the configured shell `prefix` after any `unset -v` it prepends. A URL cwd
 	// has no `.envrc` on the host. The rc snapshot is independent, so both load
-	// concurrently.
+	// concurrently. When sandbox mode is active, skip host-side snapshots and
+	// host-side `.envrc` execution so untrusted repo code never runs on the host.
 	const [snapshotPath, preflight] = await Promise.all([
-		bashShell ? getOrCreateSnapshot(shell, shellEnv) : null,
+		!activeSandbox && bashShell ? getOrCreateSnapshot(shell, shellEnv) : null,
 		applyDirenvPreflight(command, commandCwd ?? process.cwd(), {
 			callerEnv: options?.env,
 			signal: options?.signal,
 			timeoutMs: cfgBashDirenvLoadTimeoutMs.get(settings),
 			callerTimeoutMs: options?.timeout,
-			direnvSetting: virtualCwd ? "off" : cfgBashDirenv.get(settings),
-			commandPrefix: prefix,
+			direnvSetting: virtualCwd || activeSandbox ? "off" : cfgBashDirenv.get(settings),
+			commandPrefix: activeSandbox ? undefined : prefix,
 		}),
 	]);
 	const commandEnv = buildNonInteractiveEnv(preflight.env, { inheritLocale: options?.useUserShell === true });
@@ -818,6 +821,51 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 			cancelled: true,
 			...(await dump("Command cancelled")),
 		};
+	}
+
+	if (activeSandbox) {
+		const requestedMs = options?.timeout;
+		const timeoutMs = requestedMs === 0 ? undefined : Math.max(1_000, requestedMs ?? 300_000);
+		try {
+			const result = await activeSandbox.runCommand({
+				command: preflight.command,
+				cwd: commandCwd ?? activeSandbox.config.cwd,
+				env: commandEnv,
+				timeoutMs,
+				signal: options?.signal,
+				onChunk: chunk => {
+					ptyRequest?.onChunk(chunk);
+					enqueueChunk(chunk.replace(/\r\n?/gu, "\n"));
+				},
+			});
+			if (result.timedOut) {
+				const annotation =
+					timeoutMs !== undefined
+						? `Command timed out after ${Math.round(timeoutMs / 1000)} seconds`
+						: "Command timed out";
+				return {
+					exitCode: undefined,
+					cancelled: true,
+					timedOut: true,
+					...(await dump(annotation)),
+				};
+			}
+			if (result.cancelled) {
+				return {
+					exitCode: undefined,
+					cancelled: true,
+					...(await dump("Command cancelled")),
+				};
+			}
+			return {
+				exitCode: result.exitCode,
+				cancelled: false,
+				workingDir: result.workingDir,
+				...(await dump()),
+			};
+		} finally {
+			await sink.dispose();
+		}
 	}
 
 	if (usePty && ptyRequest) {

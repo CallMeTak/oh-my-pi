@@ -106,6 +106,7 @@ import { cfgGoalEnabled } from "../goals/settings";
 import { cfgLspEnabled } from "../lsp/settings";
 import { cfgMemoryBackend } from "../memory-backend/settings";
 import { cfgTaskMaxRecursionDepth } from "../task/settings";
+import { SandboxRuntime } from "../sandbox/runtime";
 
 export * from "../edit";
 export * from "../goals";
@@ -779,7 +780,20 @@ export async function resolveBuiltinToolPlan(session: ToolSession, toolNames?: s
 		}
 	}
 	const editDisabled = cfgEditMode.get(session.settings) === "none";
+	const SANDBOX_DISALLOWED_TOOLS = new Set([
+		"eval",
+		"debug",
+		"lsp",
+		"github",
+		"manage_skill",
+		"learn",
+		"memory_edit",
+		"retain",
+	]);
 	const isToolAllowed = (name: string) => {
+		if (SandboxRuntime.current() && SANDBOX_DISALLOWED_TOOLS.has(name)) {
+			return false;
+		}
 		// Never in the default set. Explicitly activatable while goal.enabled and
 		// no goal record exists yet — /guided-goal enables it so the agent can
 		// finish the interview with `goal create`, which turns goal mode on. Once

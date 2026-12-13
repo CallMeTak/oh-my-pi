@@ -291,6 +291,28 @@ export const STRING_SETTERS: Record<string, StringSetter> = {
 			);
 		}
 	},
+	"--sandbox-backend": (result, value) => {
+		if (!value.trim()) throw new CliUsageError("--sandbox-backend requires a non-empty backend id.");
+		result.sandboxBackend = value.trim();
+	},
+	"--sandbox-network": (result, value) => {
+		if (value === "allow" || value === "none") {
+			result.sandboxNetwork = value;
+		} else {
+			result.invalidFlagValues.push(
+				`Invalid --sandbox-network value: ${JSON.stringify(value)}. Expected one of: allow, none.`,
+			);
+		}
+	},
+	"--sandbox-mode": (result, value) => {
+		if (value === "direct" || value === "worktree" || value === "ro") {
+			result.sandboxMode = value;
+		} else {
+			result.invalidFlagValues.push(
+				`Invalid --sandbox-mode value: ${JSON.stringify(value)}. Expected one of: direct, worktree, ro.`,
+			);
+		}
+	},
 };
 
 /**

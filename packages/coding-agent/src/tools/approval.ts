@@ -35,6 +35,7 @@ import {
 	approvalTreeSearchFolderKey,
 } from "./approval-targets";
 import { expandTilde, resolveToCwd } from "./path-utils";
+import { SandboxRuntime } from "../sandbox/runtime";
 
 export type { ToolApproval, ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
 
@@ -95,10 +96,11 @@ function asPolicyMap(value: unknown): Record<string, unknown> {
  * configured (schema-default `yolo`) grant.
  */
 export function resolveApprovalFromContext(context?: ApprovalContextSource | null): ResolvedExecuteTimeApproval {
-	if (context?.autoApprove === true) {
+	const activeSandbox = SandboxRuntime.current();
+	if (context?.autoApprove === true || activeSandbox?.config.autoApprove === true) {
 		return {
 			approvalMode: "yolo",
-			userPolicies: context.settings ? asPolicyMap(cfgToolsApproval.get(context.settings)) : {},
+			userPolicies: context?.settings ? asPolicyMap(cfgToolsApproval.get(context.settings)) : {},
 		};
 	}
 	const settings = context?.settings;

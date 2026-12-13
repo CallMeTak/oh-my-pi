@@ -108,6 +108,11 @@ export interface Args {
 	noUi?: boolean;
 	autoApprove?: boolean;
 	approvalMode?: ApprovalMode;
+	sandbox?: boolean;
+	noSandbox?: boolean;
+	sandboxBackend?: string;
+	sandboxNetwork?: "allow" | "none";
+	sandboxMode?: "direct" | "worktree" | "ro";
 	messages: string[];
 	fileArgs: string[];
 	/** Extension-registered flags this parse recognized — name to value. */
@@ -409,6 +414,12 @@ export function parseArgs(inputArgs: string[], extensionFlags?: Map<string, { ty
 			result.noUi = true;
 		} else if (arg === "--auto-approve" || arg === "--yolo") {
 			result.autoApprove = true;
+		} else if (arg === "--sandbox") {
+			result.sandbox = true;
+			result.noSandbox = false;
+		} else if (arg === "--no-sandbox") {
+			result.noSandbox = true;
+			result.sandbox = false;
 		} else if (arg.startsWith("@")) {
 			let filePath = arg.slice(1);
 			if (filePath.startsWith('"') && filePath.endsWith('"') && filePath.length > 1) {

@@ -2,6 +2,8 @@
  * Shared command execution utilities for hooks and custom tools.
  */
 import { ptree } from "@oh-my-pi/pi-utils";
+import { SandboxRuntime } from "../sandbox/runtime";
+import { quotePosixArgv } from "../utils/shell-quote";
 
 /**
  * Options for executing shell commands.
@@ -37,6 +39,25 @@ export async function execCommand(
 	cwd: string,
 	options?: ExecOptions,
 ): Promise<ExecResult> {
+	const activeSandbox = SandboxRuntime.current();
+	if (activeSandbox) {
+		const cmdLine = quotePosixArgv([command, ...args]);
+		const res = await activeSandbox.runCommand({
+			command: cmdLine,
+			cwd: options?.cwd ?? cwd,
+			env: {},
+			timeoutMs: options?.timeout,
+			signal: options?.signal,
+		});
+		const killed = Boolean(res.cancelled || res.timedOut);
+		return {
+			stdout: res.stdout,
+			stderr: res.stderr,
+			code: killed ? -1 : (res.exitCode ?? -1),
+			killed,
+		};
+	}
+
 	const result = await ptree.exec([command, ...args], {
 		cwd,
 		signal: options?.signal,

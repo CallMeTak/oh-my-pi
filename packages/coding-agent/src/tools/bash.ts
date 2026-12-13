@@ -21,6 +21,7 @@ import { isEnoent, logger, prompt } from "@oh-my-pi/pi-utils";
 import { isPosixShell } from "@oh-my-pi/pi-utils/procmgr";
 import { raceJobSettlement, resolveAutoBackgroundWaitMs } from "../async";
 import { applyDirenvPreflight, type BashResult, executeBash } from "../exec/bash-executor";
+import { SandboxRuntime } from "../sandbox/runtime";
 import { InternalUrlRouter } from "../internal-urls";
 import { sessionResolveContext } from "../internal-urls/context";
 import {
@@ -1532,6 +1533,11 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		}
 
 		if (name !== undefined) {
+			if (SandboxRuntime.current()) {
+				throw new ToolError(
+					"Sandbox violation: named background services ('name') are not supported in sandbox mode; run commands directly in bash.",
+				);
+			}
 			// Only a readiness wait can outlast a steer; without `ready` the start
 			// returns once the process spawns.
 			const service = await startService(
@@ -1627,9 +1633,14 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// The client-bridge terminal provides a live terminal card in the editor;
 		// when available it wins over auto-backgrounding (both are opt-in, and
 		// auto-background would otherwise silently disable the terminal route).
-		const clientBridge = this.session.getClientBridge?.();
+		const activeSandbox = SandboxRuntime.current();
+		const clientBridge = activeSandbox ? undefined : this.session.getClientBridge?.();
 		const bridgeTerminalAvailable = Boolean(
-			clientBridge?.capabilities.terminal && clientBridge.createTerminal && !pty && virtualCwd === undefined,
+			!activeSandbox &&
+				clientBridge?.capabilities.terminal &&
+				clientBridge.createTerminal &&
+				!pty &&
+				virtualCwd === undefined,
 		);
 
 		const autoBgManager = this.session.asyncJobManager;
@@ -1719,7 +1730,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// (the backend's own timeout is installed only after this await), matching
 		// the executeBash branch so a cold `.envrc` can't outlast a short call.
 		const backendPreflight =
-			bridgeTerminalAvailable || canUseInteractiveBashPty(pty === true, ctx)
+			!activeSandbox && (bridgeTerminalAvailable || canUseInteractiveBashPty(pty === true, ctx))
 				? await applyDirenvPreflight(command, commandCwd, {
 						callerEnv: sessionEnv,
 						signal,
@@ -1732,7 +1743,13 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// Route through the client terminal when the client advertises the terminal capability.
 		// Skip when pty=true (PTY needs the local terminal UI) or the cwd is a URL
 		// (only the embedded shell's filesystem can enter it).
-		if (clientBridge?.capabilities.terminal && clientBridge.createTerminal && !pty && virtualCwd === undefined) {
+		if (
+			!activeSandbox &&
+			clientBridge?.capabilities.terminal &&
+			clientBridge.createTerminal &&
+			!pty &&
+			virtualCwd === undefined
+		) {
 			// Invariant (ACP terminal bridge): createTerminal has no signal in its
 			// contract; allocation cannot be cancelled retroactively. Guard before
 			// allocation. Shared timeout helper / pure AbortSignal fusion rejected:
@@ -2016,7 +2033,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// Allocate artifact for truncated output storage
 		const { path: artifactPath, id: artifactId } = (await this.session.allocateOutputArtifact?.("bash")) ?? {};
 
-		const interactiveUi = canUseInteractiveBashPty(pty === true, ctx) ? ctx?.ui : undefined;
+		const interactiveUi = !activeSandbox && canUseInteractiveBashPty(pty === true, ctx) ? ctx?.ui : undefined;
 		if (pty && !interactiveUi) {
 			pendingNotices.push("pty requested but unavailable in this environment; ran without a terminal");
 		}

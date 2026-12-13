@@ -25,6 +25,7 @@ import type {
 
 import { cfgDisabledExtensions } from "../extensibility/settings";
 import { cfgDisabledProviders, cfgEnabledProviders } from "../config/model-settings";
+import { SandboxRuntime } from "../sandbox/runtime";
 
 // =============================================================================
 // Registry State
@@ -254,6 +255,18 @@ async function loadImpl<T>(
 			}
 
 			if (options.filter && !options.filter(itemWithSource)) {
+				continue;
+			}
+
+			const activeSandbox = SandboxRuntime.current();
+			if (
+				activeSandbox &&
+				itemWithSource._source.level === "project" &&
+				activeSandbox.isProjectCapabilityBlocked(capability.id)
+			) {
+				// Sandbox security guard: never load executable or host-process capabilities
+				// (extensions, hooks, custom tools, MCP servers, project settings) from an
+				// untrusted project workspace onto the host harness.
 				continue;
 			}
 

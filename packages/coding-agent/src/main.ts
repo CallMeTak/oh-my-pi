@@ -158,6 +158,14 @@ import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "./plan-mode/settings";
 
 import { cfgAdvisorEnabled } from "./advisor/settings";
 import { cfgAsyncPrintWake, cfgLaunchPersist, cfgToolsApprovalMode } from "./tools/settings";
+import {
+	cfgSandbox,
+	cfgSandboxBackend,
+	cfgSandboxEnabled,
+	cfgSandboxNetwork,
+	cfgSandboxWorkspaceMode,
+} from "./exec/settings";
+import { SandboxRuntime } from "./sandbox/runtime";
 import { claimTerminal } from "./tools/browser/terminal-owner";
 import {
 	cfgAutocompleteMaxVisible,
@@ -1990,6 +1998,48 @@ export async function runRootCommand(
 		}
 
 		const settingsInstance = await settingsPromise;
+		if (parsedArgs.sandbox) cfgSandboxEnabled.override(settingsInstance, true);
+		if (parsedArgs.noSandbox) cfgSandboxEnabled.override(settingsInstance, false);
+		if (parsedArgs.sandboxBackend) cfgSandboxBackend.override(settingsInstance, parsedArgs.sandboxBackend);
+		if (parsedArgs.sandboxNetwork) cfgSandboxNetwork.override(settingsInstance, parsedArgs.sandboxNetwork);
+		if (parsedArgs.sandboxMode) cfgSandboxWorkspaceMode.override(settingsInstance, parsedArgs.sandboxMode);
+
+		const sandboxCfg = cfgSandbox.get(settingsInstance);
+		if (sandboxCfg.enabled) {
+			try {
+				const sandboxRuntime = await SandboxRuntime.create({
+					backendId: sandboxCfg.backend,
+					config: {
+						cwd,
+						originalCwd: cwd,
+						additionalDirectories: parsedArgs.addDir ?? [],
+						network: sandboxCfg.network,
+						workspaceMode: sandboxCfg.workspaceMode,
+						autoApprove: sandboxCfg.autoApprove,
+						wslDistro: sandboxCfg.wslDistro,
+						dockerImage: sandboxCfg.dockerImage,
+					},
+				});
+				SandboxRuntime.activate(sandboxRuntime);
+				postmortem.register("sandbox-runtime-dispose", () => sandboxRuntime.dispose());
+				if (sandboxRuntime.config.cwd !== cwd) {
+					cwd = sandboxRuntime.config.cwd;
+					setProjectDir(cwd);
+				}
+				if (sandboxCfg.autoApprove && !parsedArgs.approvalMode) {
+					cfgToolsApprovalMode.override(settingsInstance, "yolo");
+				}
+				const sandboxNotice = `Sandbox active: ${sandboxRuntime.backend.displayName} [mode=${sandboxCfg.workspaceMode}, network=${sandboxCfg.network}] → ${sandboxRuntime.config.cwd}`;
+				if (isInteractive) {
+					notifs.push({ kind: "info", message: sandboxNotice });
+				}
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				process.stderr.write(`${chalk.red(`Error: ${message}`)}\n`);
+				process.exit(1);
+			}
+		}
+
 		if (parsedArgs.approvalMode) {
 			// Runtime override (not persisted): every `tools.approvalMode` read downstream
 			// sees this value. The wrapper still honours --auto-approve / --yolo on top of it.
