@@ -41,11 +41,11 @@ describe("SandboxRuntime path & symlink confinement", () => {
 			autoApprove: true,
 		});
 
-		await SandboxRuntime.withRuntime(runtime, () => {
+		await SandboxRuntime.withRuntime(runtime, async () => {
 			expect(resolveToCwd("inside.txt", workspaceDir)).toBe(path.join(workspaceDir, "inside.txt"));
 			expect(resolveToCwd("/workspace/inside.txt", workspaceDir)).toBe(path.join(workspaceDir, "inside.txt"));
 			expect(resolveToCwd("/workspace-extra/0/shared.txt", workspaceDir)).toBe(path.join(extraDir, "shared.txt"));
-			expect(resolveReadPath("inside.txt", workspaceDir)).toBe(path.join(workspaceDir, "inside.txt"));
+			expect(await resolveReadPath("inside.txt", workspaceDir)).toBe(path.join(workspaceDir, "inside.txt"));
 		});
 	});
 
@@ -74,10 +74,10 @@ describe("SandboxRuntime path & symlink confinement", () => {
 			}
 		}
 
-		await SandboxRuntime.withRuntime(runtime, () => {
+		await SandboxRuntime.withRuntime(runtime, async () => {
 			expect(() => resolveToCwd("../outside/secret.txt", workspaceDir)).toThrow(/Sandbox violation/);
 			expect(() => resolveToCwd(path.join(outsideDir, "secret.txt"), workspaceDir)).toThrow(/Sandbox violation/);
-			expect(() => resolveReadPath("../outside/secret.txt", workspaceDir)).toThrow(/Sandbox violation/);
+			await expect(resolveReadPath("../outside/secret.txt", workspaceDir)).rejects.toThrow(/Sandbox violation/);
 
 			if (symlinkCreated) {
 				if (fs.existsSync(symlinkPath)) {

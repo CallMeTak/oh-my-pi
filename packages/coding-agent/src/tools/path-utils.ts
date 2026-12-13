@@ -394,23 +394,39 @@ function isWithinOrEqualLexical(target: string, root: string): boolean {
 	return !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
+function tryRealpathSync(target: string): string | null {
+	try {
+		return fs.realpathSync.native(target);
+	} catch {
+		return null;
+	}
+}
+
+function isSymlinkSync(target: string): boolean {
+	try {
+		return fs.lstatSync(target).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
 function isWithinOrEqualRootWithSymlinkCheck(resolved: string, root: string): boolean {
 	if (!isWithinOrEqualLexical(resolved, root)) return false;
 
-	const realRoot = tryRealpath(root);
+	const realRoot = tryRealpathSync(root);
 	if (!realRoot) return false;
 
-	const realTarget = tryRealpath(resolved);
+	const realTarget = tryRealpathSync(resolved);
 	if (realTarget) {
 		return isWithinOrEqualLexical(realTarget, realRoot);
 	}
 
-	if (isSymlink(resolved)) return false;
+	if (isSymlinkSync(resolved)) return false;
 
 	let ancestor = path.dirname(resolved);
 	const tail: string[] = [path.basename(resolved)];
 	for (;;) {
-		const real = tryRealpath(ancestor);
+		const real = tryRealpathSync(ancestor);
 		if (real) {
 			return isWithinOrEqualLexical(path.join(real, ...tail.reverse()), realRoot);
 		}
