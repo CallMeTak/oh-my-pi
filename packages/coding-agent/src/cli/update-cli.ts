@@ -2477,7 +2477,7 @@ async function runSourceCheckoutUpdate(repoRoot: string, opts: UpdateOptions): P
 	}
 
 	if (behind === 0 && !opts.force) {
-		console.log(chalk.green(`${theme.status.success} Already up to date (${VERSION} on ${branch}).`));
+		console.log(chalk.green(`✓ Already up to date (${VERSION} on ${branch}).`));
 		return { kind: "current" };
 	}
 
@@ -2521,7 +2521,7 @@ async function runSourceCheckoutUpdate(repoRoot: string, opts: UpdateOptions): P
 		}
 	}
 
-	console.log(chalk.green(`${theme.status.success} Updated source checkout to ${remoteVersion} (${branch}).`));
+	console.log(chalk.green(`✓ Updated source checkout to ${remoteVersion} (${branch}).`));
 	return { kind: "installed", version: remoteVersion };
 }
 
